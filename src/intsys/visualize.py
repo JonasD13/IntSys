@@ -11,10 +11,10 @@ import matplotlib.pyplot as plt
 
 DATA_FOLDER = os.path.join(os.path.dirname(__file__), "data/zylinder_small")
 
-MEDIAN_WINDOW = 5          # Glättung einzelner Ausreißer
-AGREEMENT_PERCENT = 0.70   # Mindestens 70 % müssen übereinstimmen
-ABS_TOLERANCE_CM = 0.5     # Mindesttoleranz zwischen den Scans
-REL_TOLERANCE = 0.05       # Alternativ 5 % der mittleren Entfernung
+MEDIAN_WINDOW = 5
+AGREEMENT_PERCENT = 0.70
+ABS_TOLERANCE_CM = 0.5
+REL_TOLERANCE = 0.05
 
 
 # --------------------------------------------------
@@ -29,19 +29,21 @@ def load_csv(filepath):
 
         for row in reader:
             try:
-                distance = float(row["distance_cm"])
+                value = float(row["distance_cm"])
 
-                if np.isfinite(distance) and distance > 0:
-                    distances.append(distance)
+                if np.isfinite(value) and value > 0:
+                    distances.append(value)
+                else:
+                    distances.append(np.nan)
 
-            except (ValueError, KeyError):
-                continue
+            except (ValueError, TypeError, KeyError):
+                distances.append(np.nan)
 
-    return np.array(distances)
+    return np.array(distances, dtype=float)
 
 
 # --------------------------------------------------
-# Noise reduzieren: Medianfilter
+# Noise reduzieren: NaN-fähiger Medianfilter
 # --------------------------------------------------
 
 def median_filter(data, window=5):
@@ -52,13 +54,20 @@ def median_filter(data, window=5):
         window += 1
 
     padding = window // 2
-    padded = np.pad(data, padding, mode="edge")
+
+    # wrap: Der Scan ist zyklisch (360 Grad).
+    padded = np.pad(data, padding, mode="wrap")
 
     filtered = []
 
     for i in range(len(data)):
         section = padded[i:i + window]
-        filtered.append(np.median(section))
+        valid = section[np.isfinite(section)]
+
+        if len(valid) > 0:
+            filtered.append(np.median(valid))
+        else:
+            filtered.append(np.nan)
 
     return np.array(filtered)
 
@@ -90,29 +99,21 @@ forward = load_csv(os.path.join(DATA_FOLDER, forward_file))
 backward = load_csv(os.path.join(DATA_FOLDER, backward_file))
 
 if len(forward) < 3 or len(backward) < 3:
-    raise ValueError("Zu wenige gültige Messwerte in den CSV-Dateien.")
+    raise ValueError("Zu wenige Messpunkte vorhanden.")
+
+if len(forward) != len(backward):
+    raise ValueError(
+        "Die Scans haben unterschiedlich viele CSV-Zeilen. "
+        "Eine zuverlässige Zuordnung ist so nicht möglich."
+    )
 
 
 # --------------------------------------------------
 # Scans aufeinander abstimmen
 # --------------------------------------------------
 
-# Rückwärtsscan umdrehen
 backward = backward[::-1]
 
-# Falls unterschiedlich viele Messpunkte vorhanden sind:
-# Rückwärtsscan auf die Länge des Vorwärtsscans interpolieren.
-if len(forward) != len(backward):
-    old_positions = np.linspace(0, 1, len(backward))
-    new_positions = np.linspace(0, 1, len(forward))
-
-    backward = np.interp(
-        new_positions,
-        old_positions,
-        backward
-    )
-
-# Beide Scans einzeln glätten
 forward_filtered = median_filter(forward, MEDIAN_WINDOW)
 backward_filtered = median_filter(backward, MEDIAN_WINDOW)
 
@@ -121,10 +122,25 @@ backward_filtered = median_filter(backward, MEDIAN_WINDOW)
 # Vergleich und Mittelwertbildung
 # --------------------------------------------------
 
-differences = np.abs(forward_filtered - backward_filtered)
+valid = (
+    np.isfinite(forward_filtered)
+    & np.isfinite(backward_filtered)
+)
+
+differences = np.abs(
+    forward_filtered[valid] - backward_filtered[valid]
+)
+
+if np.sum(valid) == 0:
+    raise ValueError(
+        "Keine gemeinsamen gültigen Messpunkte vorhanden."
+    )
 
 reference_distance = np.median(
-    np.concatenate((forward_filtered, backward_filtered))
+    np.concatenate((
+        forward_filtered[np.isfinite(forward_filtered)],
+        backward_filtered[np.isfinite(backward_filtered)]
+    ))
 )
 
 tolerance = max(
@@ -132,45 +148,50 @@ tolerance = max(
     reference_distance * REL_TOLERANCE
 )
 
-agreement = differences <= tolerance
-agreement_ratio = np.mean(agreement)
+agreement = np.zeros(len(forward), dtype=bool)
+agreement[valid] = differences <= tolerance
+
+agreement_ratio = np.mean(agreement[valid])
+
+combined = np.full(len(forward), np.nan)
+
+combined[agreement] = (
+    forward_filtered[agreement]
+    + backward_filtered[agreement]
+) / 2
+
+
+# --------------------------------------------------
+# Statistiken
+# --------------------------------------------------
 
 print("\n--- Scan-Vergleich ---")
-print(f"Messpunkte: {len(forward)}")
+
+print(f"Messpunkte insgesamt: {len(forward)}")
+print(f"Gültige Messpunkte Forward: {np.sum(np.isfinite(forward))}")
+print(f"Gültige Messpunkte Backward: {np.sum(np.isfinite(backward))}")
+print(f"Gemeinsam gültige Punkte: {np.sum(valid)}")
 print(f"Mittlere Abweichung: {np.mean(differences):.2f} cm")
 print(f"Maximale Abweichung: {np.max(differences):.2f} cm")
 print(f"Übereinstimmung: {agreement_ratio * 100:.1f} %")
 
-# Gemeinsames Profil nur dort bilden, wo beide Scans
-# ausreichend gut übereinstimmen.
-combined = np.full(len(forward), np.nan)
-
 if agreement_ratio >= AGREEMENT_PERCENT:
-    combined[agreement] = (
-        forward_filtered[agreement]
-        + backward_filtered[agreement]
-    ) / 2
-
-    print("Scans ausreichend ähnlich: Mittelwert wird verwendet.")
-
+    print("Scans ausreichend ähnlich.")
+    print("Gemeinsames Profil durch Mittelwertbildung erstellt.")
 else:
     print("WARNUNG: Scans weichen deutlich voneinander ab.")
     print("Nur übereinstimmende Messpunkte werden gemittelt.")
 
-    combined[agreement] = (
-        forward_filtered[agreement]
-        + backward_filtered[agreement]
-    ) / 2
-
-valid_count = np.sum(~np.isnan(combined))
-print(f"Verwendbare gemeinsame Messpunkte: {valid_count}/{len(combined)}")
+print(
+    f"Verwendbare gemeinsame Messpunkte: "
+    f"{np.sum(np.isfinite(combined))}/{len(combined)}"
+)
 
 
 # --------------------------------------------------
 # Winkel berechnen
 # --------------------------------------------------
 
-# Gleichmäßig verteilte Messpunkte über 360 Grad.
 angles = np.linspace(
     0,
     2 * np.pi,
@@ -185,7 +206,7 @@ angles = np.linspace(
 
 fig = plt.figure(figsize=(14, 7))
 
-# 1. Kartesischer Plot
+# Kartesischer Plot
 ax1 = fig.add_subplot(1, 2, 1)
 
 ax1.plot(
@@ -228,7 +249,7 @@ ax1.grid(True)
 ax1.legend()
 
 
-# 2. Polarplot
+# Polarplot
 ax2 = fig.add_subplot(1, 2, 2, projection="polar")
 
 ax2.plot(

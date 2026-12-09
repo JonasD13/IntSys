@@ -9,7 +9,7 @@ import matplotlib.pyplot as plt
 # Einstellungen
 # --------------------------------------------------
 
-DATA_FOLDER = os.path.join(os.path.dirname(__file__), "data/zylinder_small")
+DATA_FOLDER = os.path.join(os.path.dirname(__file__), "data/stern2")
 
 MEDIAN_WINDOW = 5
 AGREEMENT_PERCENT = 0.70

@@ -1,0 +1,17 @@
+[project]
+name = "intsys"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Jonas", email = "jonaswos@yahoo.de" }
+]
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+intsys = "intsys:main"
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"

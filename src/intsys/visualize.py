@@ -9,12 +9,15 @@ import matplotlib.pyplot as plt
 # EINSTELLUNGEN
 # ==================================================
 
-DATA_FOLDER = os.path.join(os.path.dirname(__file__), "data/quader")
+DATA_FOLDER = os.path.join(os.path.dirname(__file__), "data/quader400_2")
 
-# Ausreißererkennung (Hampel-Filter)
+# Geometrie
+SENSOR_TO_AXIS_CM = 8.0
+
+# Ausreißererkennung
 OUTLIER_WINDOW = 5
 OUTLIER_SIGMA = 3.5
-MIN_OUTLIER_THRESHOLD_CM = 0.75
+MIN_OUTLIER_THRESHOLD_CM = 0.95
 
 # Fehlende Werte
 MAX_INTERPOLATION_GAP = 3
@@ -23,8 +26,8 @@ MAX_INTERPOLATION_GAP = 3
 MOVING_AVERAGE_WINDOW = 5
 
 # Vergleich der Scans
-ABS_TOLERANCE_CM = 0.5
-REL_TOLERANCE = 0.05
+ABS_TOLERANCE_CM = 0.8
+REL_TOLERANCE = 0.1
 
 
 # ==================================================
@@ -76,10 +79,8 @@ def remove_outliers(data, window=5):
             continue
 
         median = np.median(local_values)
-
         mad = np.median(np.abs(local_values - median))
 
-        # MAD in eine robuste Standardabweichung umrechnen
         robust_sigma = 1.4826 * mad
 
         threshold = max(
@@ -106,43 +107,49 @@ def interpolate_short_gaps(data, max_gap=3):
     if len(valid_indices) < 2:
         return result
 
-    for i in range(n):
-        if np.isfinite(data[i]):
+    # Start direkt nach einem gültigen Wert suchen.
+    # So können auch Lücken über den 360°-Übergang
+    # korrekt behandelt werden.
+    start = (valid_indices[0] + 1) % n
+    visited = 0
+    i = start
+
+    while visited < n:
+        if np.isfinite(result[i]):
+            i = (i + 1) % n
+            visited += 1
             continue
 
-        # Nächsten gültigen Wert links finden
-        left_distance = 1
+        gap_indices = []
 
-        while left_distance < n:
-            left_index = (i - left_distance) % n
+        while visited < n and not np.isfinite(result[i]):
+            gap_indices.append(i)
+            i = (i + 1) % n
+            visited += 1
 
-            if np.isfinite(data[left_index]):
-                break
+        if len(gap_indices) > max_gap:
+            continue
 
-            left_distance += 1
+        left_index = (gap_indices[0] - 1) % n
+        right_index = (gap_indices[-1] + 1) % n
 
-        # Nächsten gültigen Wert rechts finden
-        right_distance = 1
+        if (
+            not np.isfinite(result[left_index])
+            or not np.isfinite(result[right_index])
+        ):
+            continue
 
-        while right_distance < n:
-            right_index = (i + right_distance) % n
+        left_value = result[left_index]
+        right_value = result[right_index]
 
-            if np.isfinite(data[right_index]):
-                break
+        gap_length = len(gap_indices)
 
-            right_distance += 1
-
-        gap_length = left_distance + right_distance - 1
-
-        if gap_length <= max_gap:
-            left_value = data[left_index]
-            right_value = data[right_index]
-
-            result[i] = (
+        for position, index in enumerate(gap_indices, start=1):
+            result[index] = (
                 left_value
                 + (right_value - left_value)
-                * left_distance
-                / (left_distance + right_distance)
+                * position
+                / (gap_length + 1)
             )
 
     return result
@@ -192,12 +199,15 @@ def clean_data(data):
     )
 
     # 3. Kleine Schwankungen glätten
-    cleaned = moving_average(
+    smoothed = moving_average(
         cleaned,
         MOVING_AVERAGE_WINDOW
     )
 
-    return original, cleaned
+    # Große, nicht interpolierte Lücken erhalten
+    smoothed[~np.isfinite(cleaned)] = np.nan
+
+    return original, cleaned, smoothed
 
 
 # ==================================================
@@ -252,8 +262,13 @@ backward = backward[::-1]
 # DATENBEREINIGUNG
 # ==================================================
 
-forward_original, forward_clean = clean_data(forward)
-backward_original, backward_clean = clean_data(backward)
+forward_original, forward_interpolated, forward_clean = clean_data(
+    forward
+)
+
+backward_original, backward_interpolated, backward_clean = clean_data(
+    backward
+)
 
 
 # ==================================================
@@ -291,24 +306,30 @@ agreement[valid] = differences <= tolerance
 
 agreement_ratio = np.mean(agreement[valid])
 
-combined = np.full(len(forward), np.nan)
+combined_distance = np.full(len(forward), np.nan)
 
-combined[agreement] = (
+combined_distance[agreement] = (
     forward_clean[agreement]
     + backward_clean[agreement]
 ) / 2
 
 
 # ==================================================
-# MITTLEREN ABSTAND HERAUSRECHNEN
+# GEOMETRISCHE UMRECHNUNG
 # ==================================================
 
-valid_combined = np.isfinite(combined)
+# Radius der Oberfläche zur Drehachse
+# r = Abstand Sensor zur Achse - gemessene Distanz
 
-mean_distance = np.mean(combined[valid_combined])
+radius_forward = SENSOR_TO_AXIS_CM - forward_clean
+radius_backward = SENSOR_TO_AXIS_CM - backward_clean
 
-# Abweichung vom mittleren Abstand
-centered = combined - mean_distance
+radius_combined = SENSOR_TO_AXIS_CM - combined_distance
+
+# Negative Radien sind geometrisch ungültig.
+radius_forward[radius_forward < 0] = np.nan
+radius_backward[radius_backward < 0] = np.nan
+radius_combined[radius_combined < 0] = np.nan
 
 
 # ==================================================
@@ -339,18 +360,15 @@ print(
     f"{np.sum(np.isfinite(backward_clean))}"
 )
 
-print(
-    f"Gemeinsam gültige Punkte: "
-    f"{np.sum(valid)}"
-)
+print(f"Gemeinsam gültige Punkte: {np.sum(valid)}")
 
 print(
-    f"Mittlere Scan-Abweichung: "
+    f"Mittlere Abweichung zwischen Scans: "
     f"{np.mean(differences):.2f} cm"
 )
 
 print(
-    f"Maximale Scan-Abweichung: "
+    f"Maximale Abweichung zwischen Scans: "
     f"{np.max(differences):.2f} cm"
 )
 
@@ -359,15 +377,39 @@ print(
     f"{agreement_ratio * 100:.1f} %"
 )
 
-print("\n========== ABSTAND ==========")
+print("\n========== GEOMETRIE ==========")
 
-print(f"Mittlerer Abstand: {mean_distance:.2f} cm")
-print(f"Minimale Abweichung: {np.nanmin(centered):.2f} cm")
-print(f"Maximale Abweichung: {np.nanmax(centered):.2f} cm")
+print(f"Sensor zur Drehachse: {SENSOR_TO_AXIS_CM:.2f} cm")
+
+valid_distances = combined_distance[np.isfinite(combined_distance)]
+
+if len(valid_distances) > 0:
+    print(
+        f"Mittlerer Sensorabstand: "
+        f"{np.mean(valid_distances):.2f} cm"
+    )
+
+valid_radii = radius_combined[np.isfinite(radius_combined)]
+
+if len(valid_radii) > 0:
+    print(
+        f"Mittlerer geschätzter Radius: "
+        f"{np.mean(valid_radii):.2f} cm"
+    )
+
+    print(
+        f"Minimaler geschätzter Radius: "
+        f"{np.min(valid_radii):.2f} cm"
+    )
+
+    print(
+        f"Maximaler geschätzter Radius: "
+        f"{np.max(valid_radii):.2f} cm"
+    )
 
 print(
-    f"Verwendbare gemeinsame Punkte: "
-    f"{np.sum(valid_combined)}/{len(combined)}"
+    f"Verwendbare Konturpunkte: "
+    f"{len(valid_radii)}/{len(forward)}"
 )
 
 
@@ -426,34 +468,41 @@ ax1.plot(
 
 ax1.set_title("Datenbereinigung")
 ax1.set_xlabel("Messpunkt")
-ax1.set_ylabel("Abstand (cm)")
+ax1.set_ylabel("Sensorabstand (cm)")
 ax1.grid(True)
 ax1.legend()
 
 
 # --------------------------------------------------
-# 2. Zentriertes Profil
+# 2. Geschätzter Radius
 # --------------------------------------------------
 
 ax2 = fig.add_subplot(1, 3, 2)
 
 ax2.plot(
     x,
-    centered,
-    linewidth=2,
-    label="Abstand - Mittelwert"
+    radius_forward,
+    alpha=0.5,
+    label="Forward"
 )
 
-ax2.axhline(
-    0,
-    linestyle="--",
-    alpha=0.7,
-    label="Mittlerer Abstand"
+ax2.plot(
+    x,
+    radius_backward,
+    alpha=0.5,
+    label="Backward"
 )
 
-ax2.set_title("Relative Kontur")
+ax2.plot(
+    x,
+    radius_combined,
+    linewidth=2.5,
+    label="Gemeinsame Kontur"
+)
+
+ax2.set_title("Geschätzter Radius zur Drehachse")
 ax2.set_xlabel("Messpunkt")
-ax2.set_ylabel("Abweichung (cm)")
+ax2.set_ylabel("Radius (cm)")
 ax2.grid(True)
 ax2.legend()
 
@@ -464,24 +513,31 @@ ax2.legend()
 
 ax3 = fig.add_subplot(1, 3, 3, projection="polar")
 
-# Negative Radien sind im Polarplot problematisch.
-# Deshalb verschieben wir die relativen Werte
-# rein zur Darstellung in einen positiven Bereich.
-
-display_offset = abs(np.nanmin(centered)) + 1
-
-polar_radius = centered + display_offset
+ax3.plot(
+    angles,
+    radius_forward,
+    alpha=0.5,
+    label="Forward"
+)
 
 ax3.plot(
     angles,
-    polar_radius,
-    linewidth=2,
-    label="Relative Kontur"
+    radius_backward,
+    alpha=0.5,
+    label="Backward"
 )
 
-ax3.set_title("Relative Kontur (Polar)")
+ax3.plot(
+    angles,
+    radius_combined,
+    linewidth=2.5,
+    label="Gemeinsame Kontur"
+)
+
+ax3.set_title("Objektkontur (Polarplot)")
 ax3.set_theta_zero_location("N")
 ax3.set_theta_direction(-1)
+ax3.set_ylim(bottom=0)
 ax3.legend(loc="upper right", bbox_to_anchor=(1.3, 1.1))
 
 

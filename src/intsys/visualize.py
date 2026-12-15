@@ -9,25 +9,25 @@ import matplotlib.pyplot as plt
 # EINSTELLUNGEN
 # ==================================================
 
-DATA_FOLDER = os.path.join(os.path.dirname(__file__), "data/quader400_2")
+DATA_FOLDER = os.path.join(os.path.dirname(__file__), "data/stern4")
 
 # Geometrie
-SENSOR_TO_AXIS_CM = 8.0
+SENSOR_TO_AXIS_CM = 7.0
 
 # Ausreißererkennung
 OUTLIER_WINDOW = 5
 OUTLIER_SIGMA = 3.5
-MIN_OUTLIER_THRESHOLD_CM = 0.95
+MIN_OUTLIER_THRESHOLD_CM = 0.6
 
 # Fehlende Werte
 MAX_INTERPOLATION_GAP = 3
 
 # Glättung
-MOVING_AVERAGE_WINDOW = 5
+MOVING_AVERAGE_WINDOW = 20
 
 # Vergleich der Scans
-ABS_TOLERANCE_CM = 0.8
-REL_TOLERANCE = 0.1
+ABS_TOLERANCE_CM = 0.7
+REL_TOLERANCE = 0.05
 
 
 # ==================================================

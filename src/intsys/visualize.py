@@ -9,8 +9,7 @@ import matplotlib.pyplot as plt
 # EINSTELLUNGEN
 # ==================================================
 
-DATA_FOLDER = os.path.join(os.path.dirname(__file__), "data/stern4")
-
+DATA_FOLDER = os.path.join(os.path.dirname(__file__), "data/quader400")
 # Geometrie
 SENSOR_TO_AXIS_CM = 7.0
 
@@ -23,7 +22,7 @@ MIN_OUTLIER_THRESHOLD_CM = 0.6
 MAX_INTERPOLATION_GAP = 3
 
 # Glättung
-MOVING_AVERAGE_WINDOW = 20
+MOVING_AVERAGE_WINDOW = 30
 
 # Vergleich der Scans
 ABS_TOLERANCE_CM = 0.7
